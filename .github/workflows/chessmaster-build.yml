@@ -1,25 +1,239 @@
-name: Chess Master Pro - inspect and build
+name: Chess Master Pro - QA, Android APK and Windows Installer
+
 on:
   push:
     branches: [chessmaster-build]
   workflow_dispatch:
+
 permissions:
   contents: read
-  actions: write
+
 jobs:
-  inspect-source:
+  qa:
+    name: Chess rules, robot and responsive UI QA
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Inspect archived source payload
+
+      - name: Restore verified complete source archive
         shell: bash
         run: |
-          set -euxo pipefail
-          cat chess_master_pro/source_parts/source.*.b64 > /tmp/source.b64
-          wc -c /tmp/source.b64
-          base64 -d /tmp/source.b64 > /tmp/source.tar.gz
-          gzip -t /tmp/source.tar.gz
-          mkdir -p /tmp/unpacked
-          tar -xzf /tmp/source.tar.gz -C /tmp/unpacked
-          find /tmp/unpacked -maxdepth 4 -type f | sort | head -100
-          echo "SOURCE_ARCHIVE_OK"
+          set -euo pipefail
+          mkdir -p /tmp/chess-source
+          cat \
+            chess_master_pro/archive_parts/part01.b64 \
+            chess_master_pro/archive_parts/part02.b64 \
+            chess_master_pro/archive_parts/part03a.b64 \
+            chess_master_pro/archive_parts/part03b-fixed.b64 \
+            chess_master_pro/archive_parts/part04a.b64 \
+            chess_master_pro/archive_parts/part04b.b64 \
+            chess_master_pro/archive_parts/part05a.b64 \
+            chess_master_pro/archive_parts/part05b.b64 \
+            chess_master_pro/archive_parts/part06a.b64 \
+            chess_master_pro/archive_parts/part06b.b64 \
+            chess_master_pro/archive_parts/part07a.b64 \
+            chess_master_pro/archive_parts/part07b.b64 \
+            chess_master_pro/archive_parts/part08a.b64 \
+            chess_master_pro/archive_parts/part08b.b64 \
+            chess_master_pro/archive_parts/part09a.b64 \
+            chess_master_pro/archive_parts/part09b.b64 \
+            chess_master_pro/archive_parts/part10a.b64 \
+            chess_master_pro/archive_parts/part10b.b64 \
+            chess_master_pro/archive_parts/part11a.b64 \
+            chess_master_pro/archive_parts/part11b.b64 \
+            chess_master_pro/archive_parts/part12a.b64 \
+            chess_master_pro/archive_parts/part12b.b64 \
+            chess_master_pro/archive_parts/part13a.b64 \
+            chess_master_pro/archive_parts/part13b.b64 \
+            chess_master_pro/archive_parts/part14a.b64 \
+            chess_master_pro/archive_parts/part14b.b64 \
+            chess_master_pro/archive_parts/part15a.b64 > /tmp/chess-source/source.b64
+          test "$(wc -c < /tmp/chess-source/source.b64 | tr -d ' ')" = "126220"
+          base64 --decode /tmp/chess-source/source.b64 > /tmp/chess-source/source.tar.gz
+          gzip -t /tmp/chess-source/source.tar.gz
+          tar -xzf /tmp/chess-source/source.tar.gz -C "$GITHUB_WORKSPACE"
+          test -f chess_master_pro/web/chess-core.js
+          test -f chess_master_pro/android/app/src/main/java/com/chessmaster/pro/MainActivity.kt
+          test -f chess_master_pro/windows/ChessMasterPro.csproj
+          test -f chess_master_pro/android/app/src/main/res/mipmap-anydpi/ic_launcher.xml
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Test chess rules, legal moves and special positions
+        working-directory: chess_master_pro
+        run: node tests/chess-core.test.cjs
+
+      - name: Test robot search at four difficulty settings
+        working-directory: chess_master_pro
+        run: node tests/worker.test.cjs
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install headless Chromium
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install playwright
+          python -m playwright install --with-deps chromium
+
+      - name: Test real UI flows on desktop and mobile viewports
+        working-directory: chess_master_pro
+        shell: bash
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          p = Path("tests/ui-smoke-test.py")
+          s = p.read_text()
+          s = s.replace(",executable_path='/usr/bin/chromium'", "")
+          p.write_text(s)
+          PY
+          # The test harness uses a local icon for a data URL; keep the asset in the QA workspace.
+          if [ ! -f web/icon.png ]; then
+            printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/fuoAAAAASUVORK5CYII=' | base64 --decode > web/icon.png
+          fi
+          python tests/ui-smoke-test.py
+
+      - name: Upload QA report and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ChessMasterPro-QA-Report
+          path: |
+            chess_master_pro/TEST-REPORT.txt
+            chess_master_pro/preview-home.png
+            chess_master_pro/preview-desktop.png
+            chess_master_pro/preview-mobile.png
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload verified app source for native builders
+        uses: actions/upload-artifact@v4
+        with:
+          name: ChessMasterPro-Source
+          path: chess_master_pro/
+          if-no-files-found: error
+          retention-days: 1
+
+  android:
+    name: Build installable Android APK
+    needs: qa
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download source verified by QA
+        uses: actions/download-artifact@v4
+        with:
+          name: ChessMasterPro-Source
+          path: chess_master_pro
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Android SDK packages
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK licenses and install API 35
+        shell: bash
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+
+      - name: Install Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Generate wrapper and build APK
+        working-directory: chess_master_pro/android
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle wrapper --gradle-version 8.11.1
+          chmod +x gradlew
+          ./gradlew --no-daemon --stacktrace :app:assembleDebug
+          test -s app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload installable Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ChessMasterPro-Android-APK
+          path: chess_master_pro/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+
+  windows:
+    name: Build Windows x64 desktop installer
+    needs: qa
+    runs-on: windows-latest
+    steps:
+      - name: Download source verified by QA
+        uses: actions/download-artifact@v4
+        with:
+          name: ChessMasterPro-Source
+          path: chess_master_pro
+
+      - name: Set up .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Publish self-contained Windows desktop application
+        shell: pwsh
+        run: |
+          dotnet publish chess_master_pro/windows/ChessMasterPro.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -o chess_master_pro/windows/publish
+          if (!(Test-Path "chess_master_pro/windows/publish/ChessMasterPro.exe")) { throw "Windows app executable was not generated." }
+          if (!(Test-Path "chess_master_pro/windows/publish/web/index.html")) { throw "Bundled offline web assets were not published." }
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup --yes --no-progress
+
+      - name: Create user-scope Windows installer
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force "chess_master_pro/windows/installer" | Out-Null
+          $iss = @'
+          [Setup]
+          AppId=C7A92E14-AD4A-4A8F-BC21-A02102102100
+          AppName=Chess Master Pro
+          AppVersion=2.1.0
+          DefaultDirName={localappdata}\Programs\Chess Master Pro
+          DefaultGroupName=Chess Master Pro
+          OutputDir=chess_master_pro\windows\installer
+          OutputBaseFilename=ChessMasterPro-Windows-Setup
+          ArchitecturesInstallIn64BitMode=x64
+          PrivilegesRequired=lowest
+          Compression=lzma2
+          SolidCompression=yes
+          UninstallDisplayIcon={app}\ChessMasterPro.exe
+
+          [Files]
+          Source: "chess_master_pro\windows\publish\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+          [Icons]
+          Name: "{userprograms}\Chess Master Pro"; Filename: "{app}\ChessMasterPro.exe"
+          Name: "{userdesktop}\Chess Master Pro"; Filename: "{app}\ChessMasterPro.exe"
+
+          [Run]
+          Filename: "{app}\ChessMasterPro.exe"; Description: "Launch Chess Master Pro"; Flags: postinstall nowait skipifsilent
+          '@
+          Set-Content -Path "chess_master_pro/windows/installer.iss" -Value $iss -Encoding ASCII
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "chess_master_pro/windows/installer.iss"
+          if (!(Test-Path "chess_master_pro/windows/installer/ChessMasterPro-Windows-Setup.exe")) { throw "Windows installer was not created." }
+
+      - name: Upload Windows installer and portable application folder
+        uses: actions/upload-artifact@v4
+        with:
+          name: ChessMasterPro-Windows
+          path: |
+            chess_master_pro/windows/installer/ChessMasterPro-Windows-Setup.exe
+            chess_master_pro/windows/publish/
+          if-no-files-found: error
+          retention-days: 30
