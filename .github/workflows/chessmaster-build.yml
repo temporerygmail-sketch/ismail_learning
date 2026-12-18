@@ -212,7 +212,7 @@ jobs:
           AppVersion=2.1.0
           DefaultDirName={localappdata}\Programs\Chess Master Pro
           DefaultGroupName=Chess Master Pro
-          OutputDir=chess_master_pro\windows\installer
+          OutputDir=installer
           OutputBaseFilename=ChessMasterPro-Windows-Setup
           ArchitecturesInstallIn64BitMode=x64
           PrivilegesRequired=lowest
@@ -221,7 +221,7 @@ jobs:
           UninstallDisplayIcon={app}\ChessMasterPro.exe
 
           [Files]
-          Source: "chess_master_pro\windows\publish\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+          Source: "publish\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
           [Icons]
           Name: "{userprograms}\Chess Master Pro"; Filename: "{app}\ChessMasterPro.exe"
