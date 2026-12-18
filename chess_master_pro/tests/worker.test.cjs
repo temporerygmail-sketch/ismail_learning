@@ -1,0 +1,5 @@
+const assert=require('node:assert/strict');
+const fs=require('node:fs');const vm=require('node:vm');
+const C=require('../web/chess-core.js');
+function run(level){const messages=[];const context={console,Date,Map,Math,Set,Array,Object,Number,String,Error,Infinity,postMessage:m=>messages.push(m),close:()=>{},importScripts:()=>{vm.runInContext(fs.readFileSync(require.resolve('../web/chess-core.js'),'utf8'),context);}};vm.createContext(context);vm.runInContext(fs.readFileSync(require.resolve('../web/engine-worker.js'),'utf8'),context);context.onmessage({data:{type:'analyse',fen:C.START_FEN,level}});return messages;}
+for(const level of ['beginner','club','strong','expert']){const out=run(level);const done=out.find(x=>x.type==='done');assert(done,'worker must finish');assert(done.depth>=1,'worker must complete at least depth one');assert(done.best.length>=1,'worker must return a candidate');const s=C.parseFen(C.START_FEN);assert(C.legalMoves(s).some(m=>C.uci(m)===done.best[0].uci),'recommended move must be legal');console.log('PASS worker',level,'depth',done.depth,'nodes',done.nodes,'best',done.best[0].san);}
